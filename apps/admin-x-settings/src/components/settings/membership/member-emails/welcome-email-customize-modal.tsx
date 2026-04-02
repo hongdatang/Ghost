@@ -304,11 +304,10 @@ const WelcomeEmailCustomizeModal = NiceModal.create(() => {
                 show_badge: generalSettings.showBadge,
                 footer_content: generalSettings.emailFooter || null
             });
-            await modal.hide();
         } catch {
             showToast({type: 'error', title: 'Failed to save email design settings'});
         }
-    }, [design, designSettings, generalSettings, editDesign, modal]);
+    }, [design, designSettings, generalSettings, editDesign]);
 
     const handleClose = useCallback(() => {
         void modal.hide();

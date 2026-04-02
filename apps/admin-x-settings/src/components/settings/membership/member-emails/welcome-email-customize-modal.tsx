@@ -36,6 +36,7 @@ import {getSettingValues} from '@tryghost/admin-x-framework/api/settings';
 import {showToast} from '@tryghost/admin-x-design-system';
 import {useCallback, useEffect, useState} from 'react';
 import {useGlobalData} from '../../../providers/global-data-provider';
+import {useHandleError} from '@tryghost/admin-x-framework/hooks';
 
 interface GeneralSettings {
     senderName: string;
@@ -159,9 +160,10 @@ interface SidebarProps {
     siteTitle: string | undefined;
     emailDomain: string;
     isLoading: boolean;
+    errorMessage?: string;
 }
 
-const Sidebar: React.FC<SidebarProps> = ({generalSettings, onGeneralChange, siteTitle, emailDomain, isLoading}) => (
+const Sidebar: React.FC<SidebarProps> = ({generalSettings, onGeneralChange, siteTitle, emailDomain, isLoading, errorMessage}) => (
     <Tabs className="flex min-h-0 flex-1 flex-col" defaultValue="general" variant="underline">
         <TabsList className='px-5'>
             <TabsTrigger value="general">General</TabsTrigger>
@@ -170,6 +172,10 @@ const Sidebar: React.FC<SidebarProps> = ({generalSettings, onGeneralChange, site
         {isLoading ? (
             <div className="flex flex-1 items-center justify-center">
                 <LoadingIndicator size="md" />
+            </div>
+        ) : errorMessage ? (
+            <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-gray-700 dark:text-gray-300">
+                {errorMessage}
             </div>
         ) : (
             <>
@@ -191,9 +197,10 @@ const Sidebar: React.FC<SidebarProps> = ({generalSettings, onGeneralChange, site
 
 /**
  * Maps API response fields to the frontend GeneralSettings shape.
+ * Note: senderName and replyToEmail come from site-level settings, not the design endpoint.
  *
- * @param {import('@tryghost/admin-x-framework/api/automated-email-design').AutomatedEmailDesign} apiData - The design record from the API
- * @param {GeneralSettings} defaults - Fallback values for sender fields not in the design endpoint
+ * @param {Pick<AutomatedEmailDesign, 'header_image' | 'show_header_title' | 'show_badge' | 'footer_content'>} apiData - Subset of design fields used for general settings
+ * @param {GeneralSettings} defaults - Carries forward senderName and replyToEmail, which are not part of the design API
  * @returns {GeneralSettings} General settings populated from the API response
  */
 function mapApiToGeneralSettings(
@@ -213,8 +220,8 @@ function mapApiToGeneralSettings(
 /**
  * Maps API response fields to the frontend EmailDesignSettings shape.
  *
- * @param {import('@tryghost/admin-x-framework/api/automated-email-design').AutomatedEmailDesign} apiData - The design record from the API
- * @returns {EmailDesignSettings} Design settings populated from the API response
+ * @param {PersistedEmailDesignSettings} apiData - The persisted design fields from the API response
+ * @returns {EmailDesignSettings} Design settings populated from the API response, with local-only preview fields set to defaults
  */
 function mapApiToDesignSettings(
     apiData: PersistedEmailDesignSettings
@@ -239,12 +246,19 @@ function mapApiToDesignSettings(
     };
 }
 
+const ErrorState: React.FC<{message: string}> = ({message}) => (
+    <div className="flex h-full items-center justify-center px-6 text-center text-sm text-gray-700 dark:text-gray-300">
+        {message}
+    </div>
+);
+
 const WelcomeEmailCustomizeModal = NiceModal.create(() => {
     const modal = useModal();
     const {siteData, settings: globalSettings, config} = useGlobalData();
     const [siteTitle, defaultEmailAddress, supportEmailAddress] = getSettingValues<string>(globalSettings, ['title', 'default_email_address', 'support_email_address']);
 
-    const {data: designData, isLoading} = useReadAutomatedEmailDesign();
+    const handleError = useHandleError();
+    const {data: designData, isLoading, isError} = useReadAutomatedEmailDesign();
     const {mutateAsync: editDesign, isLoading: isSaving} = useEditAutomatedEmailDesign();
 
     const [designSettings, setDesignSettings] = useState<EmailDesignSettings>({...DEFAULT_EMAIL_DESIGN});
@@ -260,9 +274,9 @@ const WelcomeEmailCustomizeModal = NiceModal.create(() => {
     const design = designData?.automated_email_design?.[0];
     const designVersion = design ? `${design.id}:${design.updated_at ?? 'initial'}` : null;
 
-    // Populate state from API response once data is available
+    // Hydrate local state from API data on initial load only
     useEffect(() => {
-        if (design && designVersion !== hydratedDesignVersion) {
+        if (design && hydratedDesignVersion === null) {
             setDesignSettings(mapApiToDesignSettings(design));
             setGeneralSettings(prev => mapApiToGeneralSettings(design, prev));
             setHydratedDesignVersion(designVersion);
@@ -304,16 +318,17 @@ const WelcomeEmailCustomizeModal = NiceModal.create(() => {
                 show_badge: generalSettings.showBadge,
                 footer_content: generalSettings.emailFooter || null
             });
-        } catch {
-            showToast({type: 'error', title: 'Failed to save email design settings'});
+        } catch (e) {
+            handleError(e);
         }
-    }, [design, designSettings, generalSettings, editDesign]);
+    }, [design, designSettings, generalSettings, editDesign, handleError]);
 
     const handleClose = useCallback(() => {
         void modal.hide();
     }, [modal]);
 
     const emailDomain = (config?.emailDomain as string) || defaultEmailAddress?.split('@')[1] || '';
+    const fetchErrorMessage = 'Unable to load email design settings. Please try again.';
 
     return (
         <EmailDesignProvider accentColor={siteData.accent_color} settings={designSettings} onSettingsChange={handleDesignChange}>
@@ -322,10 +337,12 @@ const WelcomeEmailCustomizeModal = NiceModal.create(() => {
                     modal.resolveHide();
                     modal.remove();
                 }}
-                isLoading={isLoading}
+                isLoading={isLoading || isError}
                 isSaving={isSaving}
                 open={modal.visible}
-                preview={
+                preview={isError ? (
+                    <ErrorState message={fetchErrorMessage} />
+                ) : (
                     <EmailPreview
                         emailFooter={generalSettings.emailFooter}
                         footerLinkText="Manage your preferences"
@@ -339,10 +356,11 @@ const WelcomeEmailCustomizeModal = NiceModal.create(() => {
                     >
                         <WelcomeEmailPreviewContent />
                     </EmailPreview>
-                }
+                )}
                 sidebar={
                     <Sidebar
                         emailDomain={emailDomain}
+                        errorMessage={isError ? fetchErrorMessage : undefined}
                         generalSettings={generalSettings}
                         isLoading={isLoading}
                         siteTitle={siteTitle}
